@@ -54,6 +54,9 @@
           <span class="muted">已结批</span></div>
         <div class="card"><h2>垛场余吨</h2><div class="stat">${dash.stack.remain_tons_total}</div>
           <span class="muted">垛位 ${dash.stack.stack_count}</span></div>
+        <div class="card"><h2>仓格占用牌</h2><div class="stat">${dash.slot ? dash.slot.occupied_count : 0}/${dash.slot ? dash.slot.slot_count : 0}</div>
+          <span class="muted">正式戳 ${dash.slot ? dash.slot.formal_token_count : 0} 枚 ·
+            <a href="/slot.html">占用页</a> · <a href="/relocate.html">倒垛页</a></span></div>
         <div class="card"><h2>累计发运</h2><div class="stat">${dash.ship.shipped_tons}</div>
           <span class="muted">扣垛吨</span></div>
         <div class="card"><h2>外置仪器</h2>
@@ -413,9 +416,10 @@
     const stacks = await API.get("/api/stacks");
     const certs = (await API.get("/api/certs")).filter((c) => !c.is_shadow && c.status === "正式");
     const intakes = await API.get("/api/intakes");
+    const slots = await API.get("/api/slots");
     main.innerHTML = `
       <div class="card">
-        <h2>垛码入库</h2>
+        <h2>垛场页 · 垛码入库</h2>
         <form class="inline" id="form-intake">
           <label>入库单<input name="intake_code" required /></label>
           <label>垛<select name="stack_id">${stacks.map((s) => `<option value="${s.id}">${s.stack_code}</option>`).join("")}</select></label>
@@ -423,16 +427,36 @@
           <label>吨<input name="tons_in" type="number" step="0.1" required /></label>
           <button type="submit">入库</button>
         </form>
+        <p class="muted">倒垛挪格请走 <a href="/relocate.html">倒垛页</a>，并先在 <a href="/slot.html">占用页</a> 取得目标仓格的「仓格占用牌」。</p>
       </div>
       <div class="card">
-        <h2>垛位</h2>
+        <h2>垛位账</h2>
         ${tableFrom(stacks, [
           { key: "stack_code", label: "垛码" },
-          { key: "yard_slot", label: "场位" },
+          { key: "yard_slot", label: "当前场位" },
           { key: "remain_tons", label: "余吨" },
           { key: "cap_tons", label: "容量" },
           { key: "status", label: "状态" },
         ])}
+      </div>
+      <div class="card">
+        <h2>垛场仓格 · 占用牌投影</h2>
+        ${tableFrom(slots, [
+          { key: "slot_code", label: "仓格编号" },
+          { key: "yard_slot", label: "场位" },
+          { key: "yard_zone", label: "场区" },
+          {
+            key: "occupied",
+            label: "占用裁决",
+            fmt: (r) =>
+              r.occupied
+                ? `<span class="badge ok">已占 · ${r.active_actor}</span>`
+                : "<span class='badge'>空闲</span>",
+          },
+          { key: "active_token_code", label: "正式占用牌" },
+          { key: "active_request_code", label: "胜方请求" },
+        ])}
+        <p class="muted">已占状态只来自正式戳；竞用败方仅留争用痕，不会把仓格刷成已占。</p>
       </div>
       <div class="card">
         <h2>入库记录</h2>
@@ -568,6 +592,325 @@
     };
   }
 
+  // ---------- f13 仓格占用页 ----------
+  function stampBadge(s) {
+    return s
+      ? `<span class="badge ok">已占 · ${s.active_actor || ""}</span>`
+      : "<span class='badge'>空闲</span>";
+  }
+
+  function traceBadge(outcome) {
+    if (outcome === "won") return "<span class='badge ok'>胜 · 发牌</span>";
+    if (outcome === "lost") return "<span class='badge warn'>败 · 争用痕</span>";
+    return `<span class='badge'>${outcome ?? ""}</span>`;
+  }
+
+  async function renderSlot() {
+    const [slots, tokens, mutexState, stacks] = await Promise.all([
+      API.get("/api/slots"),
+      API.get("/api/slot-tokens"),
+      API.get("/api/mutex"),
+      API.get("/api/stacks"),
+    ]);
+    const contests = (mutexState.traces || []).filter((t) =>
+      (t.lock_name || "").startsWith("仓格占用牌")
+    );
+    const ts = Date.now().toString(36);
+    const slotOpts = slots
+      .map(
+        (s) =>
+          `<option value="${s.id}">${s.slot_code} · ${s.yard_slot || s.slot_name || ""}${
+            s.occupied ? "（已占:" + (s.active_actor || "") + "）" : "（空闲）"
+          }</option>`
+      )
+      .join("");
+    const stackOpts =
+      `<option value="">不绑垛</option>` +
+      stacks.map((s) => `<option value="${s.id}">${s.stack_code}（${s.yard_slot}）</option>`).join("");
+
+    main.innerHTML = `
+      <div class="card">
+        <h2>仓格占用牌 · 夜班裁决</h2>
+        <p class="muted">
+          锁名 <strong>「仓格占用牌」</strong>。两个倒垛请求同抢一个仓格时，占用写入与占有锁共提交，
+          只裁一枚正式戳：<strong>胜方发牌落账，败方整笔回滚、只留争用痕</strong>。
+          占用状态只认正式戳，争用痕不会把败方刷成已占；禁止双枚正式戳。
+        </p>
+        <div class="slot-grid" id="slot-grid">
+          ${slots
+            .map(
+              (s) => `
+            <div class="slot-cell ${s.occupied ? "occupied" : "free"}">
+              <div class="slot-code">${s.slot_code}</div>
+              <div class="slot-place">${s.yard_slot || s.slot_name || ""} · ${s.yard_zone || ""}</div>
+              <div class="slot-cap">容量 ${s.cap_tons ?? 0}t</div>
+              <div class="slot-state">${stampBadge(s)}</div>
+              ${
+                s.occupied
+                  ? `<div class="slot-token">牌号 ${s.active_token_code}<br/>请求 ${s.active_request_code}</div>`
+                  : `<div class="slot-token muted">无正式占用戳</div>`
+              }
+            </div>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>发放占用牌（单请求）</h2>
+          <form class="inline" id="form-claim">
+            <label>仓格<select name="slot_id">${slotOpts}</select></label>
+            <label>占用请求号<input name="request_code" value="RD-NIGHT-${ts}" required /></label>
+            <label>关联垛<select name="stack_id">${stackOpts}</select></label>
+            <button type="submit">抢牌裁决</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>新建仓格</h2>
+          <form class="inline" id="form-slot">
+            <label>仓格编号<input name="slot_code" placeholder="CG-F13-01" required /></label>
+            <label>场位名<input name="yard_slot" placeholder="夜班甲格" /></label>
+            <label>容量吨<input name="cap_tons" type="number" step="0.1" value="500" /></label>
+            <button type="submit" class="secondary">登记仓格</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>夹具 · 双请求同格双占（并发演练）</h2>
+        <p class="muted">同一仓格同时发出两个不同请求号；后端原子裁决，结果应恰为一胜一败、正式戳仅一枚。</p>
+        <form class="inline" id="form-race">
+          <label>目标仓格<select name="slot_id">${slotOpts}</select></label>
+          <label>请求甲<input name="req_a" value="RD-RACE-A-${ts}" required /></label>
+          <label>请求乙<input name="req_b" value="RD-RACE-B-${ts}" required /></label>
+          <button type="submit">同时抢牌</button>
+        </form>
+        <div id="race-result" class="race-result"></div>
+      </div>
+
+      <div class="card">
+        <h2>正式占用牌台账（正式戳）</h2>
+        ${tableFrom(tokens, [
+          { key: "token_code", label: "牌号" },
+          { key: "slot_code", label: "仓格" },
+          { key: "request_code", label: "占用请求" },
+          { key: "actor", label: "工号" },
+          { key: "stack_code", label: "关联垛" },
+          {
+            key: "status",
+            label: "戳态",
+            fmt: (r) =>
+              r.status === "正式"
+                ? "<span class='badge ok'>正式</span>"
+                : "<span class='badge warn'>已释放</span>",
+          },
+          { key: "stamped_at", label: "打戳时间" },
+          {
+            key: "ops",
+            label: "操作",
+            fmt: (r) =>
+              r.status === "正式"
+                ? `<button type="button" class="secondary" data-release="${r.token_code}">归还牌</button>`
+                : "",
+          },
+        ])}
+      </div>
+
+      <div class="card">
+        <h2>仓格占用牌 · 争用痕</h2>
+        ${tableFrom(contests, [
+          { key: "lock_name", label: "锁名" },
+          { key: "actor", label: "请求工号" },
+          { key: "outcome", label: "裁决", fmt: (r) => traceBadge(r.outcome) },
+          { key: "created_at", label: "时间" },
+        ])}
+        <p class="muted">败方只记 <code>lost</code> 争用痕；其正式占用随事务整笔回滚，不在台账中增行。</p>
+      </div>`;
+
+    document.getElementById("form-claim").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const stackVal = fd.get("stack_id");
+      try {
+        const tok = await API.post("/api/slot-tokens", {
+          request_code: fd.get("request_code"),
+          slot_id: parseInt(fd.get("slot_id"), 10),
+          stack_id: stackVal ? parseInt(stackVal, 10) : null,
+        });
+        flash(`占用牌已发放：${tok.token_code}（${tok.lock_name}）`, "ok");
+        renderSlot();
+      } catch (e) {
+        flash(`抢牌落败：${e.message}`, "err");
+      }
+    };
+
+    document.getElementById("form-slot").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      try {
+        await API.post("/api/slots", {
+          slot_code: fd.get("slot_code"),
+          yard_slot: fd.get("yard_slot") || fd.get("slot_code"),
+          cap_tons: parseFloat(fd.get("cap_tons") || "0"),
+        });
+        flash("仓格已登记", "ok");
+        renderSlot();
+      } catch (e) {
+        flash(e.message, "err");
+      }
+    };
+
+    document.getElementById("form-race").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const slotId = parseInt(fd.get("slot_id"), 10);
+      const reqA = fd.get("req_a");
+      const reqB = fd.get("req_b");
+      const box = document.getElementById("race-result");
+      box.innerHTML = "<p class='muted'>双请求已并发发出，等待裁决…</p>";
+      const [ra, rb] = await Promise.allSettled([
+        API.post("/api/slot-tokens", { request_code: reqA, slot_id: slotId }),
+        API.post("/api/slot-tokens", { request_code: reqB, slot_id: slotId }),
+      ]);
+      const card = (label, req, res) => {
+        if (res.status === "fulfilled") {
+          const t = res.value;
+          return `<div class="race-item win"><strong>${label} ${req}</strong>
+            <span class="badge ok">胜 · 正式戳 ${t.token_code}</span>
+            <div class="muted">锁 ${t.lock_name} · 工号 ${t.actor}</div></div>`;
+        }
+        return `<div class="race-item lose"><strong>${label} ${req}</strong>
+          <span class="badge warn">败 · 整笔回滚</span>
+          <div class="muted">${String(res.reason?.message || res.reason || "")}</div></div>`;
+      };
+      box.innerHTML = `<div class="race-row">${card("请求甲", reqA, ra)}${card("请求乙", reqB, rb)}</div>`;
+      const wins = [ra, rb].filter((r) => r.status === "fulfilled").length;
+      flash(wins === 1 ? "裁决完成：恰一胜一败，正式戳仅一枚" : `裁决异常：成功 ${wins} 枚（应为 1）`, wins === 1 ? "ok" : "err");
+      // 保留结果卡供阅读，稍后再整页刷新台账与仓格投影。
+      setTimeout(renderSlot, 3200);
+    };
+
+    main.querySelectorAll("[data-release]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await API.post(`/api/slot-tokens/${encodeURIComponent(b.dataset.release)}/release`, {});
+          flash("占用牌已归还，仓格回到空闲", "ok");
+          renderSlot();
+        } catch (e) {
+          flash(e.message, "err");
+        }
+      };
+    });
+  }
+
+  // ---------- f13 倒垛页 ----------
+  async function renderRelocate() {
+    const [slots, stacks, tokens, relocs] = await Promise.all([
+      API.get("/api/slots"),
+      API.get("/api/stacks"),
+      API.get("/api/slot-tokens", { active: true }),
+      API.get("/api/relocations"),
+    ]);
+    const slotOpts = slots
+      .map((s) => `<option value="${s.id}">${s.slot_code} · ${s.yard_slot || ""}${s.occupied ? "（已占）" : "（空闲）"}</option>`)
+      .join("");
+    const stackOpts = stacks
+      .map((s) => `<option value="${s.id}">${s.stack_code} · ${s.yard_slot} · 余 ${s.remain_tons}t</option>`)
+      .join("");
+    const tokenOpts =
+      `<option value="">自动取用目标仓格的有效正式牌</option>` +
+      tokens
+        .map((t) => `<option value="${t.token_code}">${t.token_code} · ${t.slot_code} · ${t.request_code}</option>`)
+        .join("");
+    const ts = Date.now().toString(36);
+    main.innerHTML = `
+      <div class="card">
+        <h2>倒垛协同 · 验牌挪垛</h2>
+        <p class="muted">
+          倒垛须先在<a href="/slot.html">占用页</a>抢到目标仓格的「仓格占用牌」。
+          策略闸依次核验：垛真实存在（假垛拒绝）、仓格真实、牌号为已发放正式牌且与目标格一致（假牌拒绝）、
+          有存量吨的垛须有合格正式热值证链。
+        </p>
+        <form class="inline" id="form-relocate">
+          <label>倒垛单号<input name="relocate_code" value="DD-NIGHT-${ts}" required /></label>
+          <label>垛<select name="stack_id">${stackOpts}</select></label>
+          <label>目标仓格<select name="slot_id">${slotOpts}</select></label>
+          <label>占用牌<select name="token_code">${tokenOpts}</select></label>
+          <button type="submit">执行倒垛</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>倒垛记录</h2>
+        ${tableFrom(relocs, [
+          { key: "relocate_code", label: "倒垛单" },
+          { key: "stack_code", label: "垛码" },
+          { key: "from_slot_code", label: "原场位" },
+          { key: "to_slot_code", label: "目标仓格" },
+          { key: "token_code", label: "验明占用牌" },
+          { key: "tons_moved", label: "挪垛吨" },
+          { key: "actor", label: "工号" },
+          { key: "status", label: "状态" },
+          { key: "created_at", label: "时间" },
+        ])}
+      </div>
+      <div class="card">
+        <h2>闸口演练（幻影拦截）</h2>
+        <div class="inline" id="mirage-ops"></div>
+        <p class="muted">
+          可一键试放：伪造牌号 <code>ZP-FAKE</code>、不存在的假垛 <code>ST-幻影</code>，
+          均应被策略闸 400/404 拦截且不落任何倒垛记录。
+        </p>
+      </div>`;
+
+    document.getElementById("form-relocate").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      try {
+        const r = await API.post("/api/relocations", {
+          relocate_code: fd.get("relocate_code"),
+          stack_id: parseInt(fd.get("stack_id"), 10),
+          slot_id: parseInt(fd.get("slot_id"), 10),
+          token_code: fd.get("token_code") || "",
+        });
+        flash(`倒垛完成：${r.stack_code} → ${r.to_slot_code}（凭 ${r.token_code}）`, "ok");
+        renderRelocate();
+      } catch (e) {
+        flash(`倒垛被闸下：${e.message}`, "err");
+      }
+    };
+
+    const ops = document.getElementById("mirage-ops");
+    const firstSlot = slots[0];
+    const addMirage = (label, body) => {
+      const b = el("button", "secondary", label);
+      b.type = "button";
+      b.onclick = async () => {
+        try {
+          await API.post("/api/relocations", body);
+          flash(`${label}：意外放行（应拦截）`, "err");
+          renderRelocate();
+        } catch (e) {
+          flash(`${label}已拦截：${e.message}`, "ok");
+        }
+      };
+      ops.appendChild(b);
+    };
+    if (firstSlot) {
+      addMirage("假牌 ZP-FAKE 倒垛", {
+        relocate_code: `DD-MIRAGE-TOKEN-${Date.now().toString(36)}`,
+        stack_id: stacks[0]?.id,
+        slot_id: firstSlot.id,
+        token_code: "ZP-FAKE-NOT-ISSUED",
+      });
+      addMirage("假垛 ST-幻影 倒垛", {
+        relocate_code: `DD-MIRAGE-STACK-${Date.now().toString(36)}`,
+        stack_code: "ST-幻影",
+        slot_id: firstSlot.id,
+      });
+    }
+  }
+
   function bindNav() {
     /* 顶栏由 vue-shell.js 托管 */
   }
@@ -579,6 +922,8 @@
     press: renderPress,
     calorific: renderCalorific,
     stack: renderStack,
+    slot: renderSlot,
+    relocate: renderRelocate,
     ship: renderShip,
     stubs: renderStubs,
   };

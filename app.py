@@ -19,7 +19,9 @@ from backend import (
     peat_rules,
     policy,
     press_batch_flow,
+    relocate_flow,
     ship_flow,
+    slot_flow,
     stack_flow,
     store,
 )
@@ -37,8 +39,10 @@ def db():
     if _CONN is None:
         _CONN = store.bootstrap()
         identity.ensure_demo_staff(_CONN)
+        identity.ensure_night_keeper(_CONN)
         calorimeter_stub.ensure(_CONN)
         moisture_stub.ensure(_CONN)
+        slot_flow.ensure_seed_slots(_CONN)
         _CONN.commit()
     return _CONN
 
@@ -61,6 +65,8 @@ def actor_from(authorization: str | None, *, write: bool = False) -> dict:
 def map_err(exc: Exception) -> HTTPException:
     if isinstance(exc, LookupError):
         return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, slot_flow.SlotContention):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, policy.PolicyError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, PermissionError):
@@ -123,6 +129,7 @@ def api_dashboard(authorization: str | None = Header(default=None)):
         "press": press_batch_flow.press_board(conn),
         "calorific": calorific_flow.calorific_board(conn),
         "stack": stack_flow.stack_board(conn),
+        "slot": slot_flow.slot_board(conn),
         "ship": ship_flow.ship_board(conn),
         "calorimeter": calorimeter_stub.get_state(conn),
         "moisture_meter": moisture_stub.get_state(conn),
@@ -495,6 +502,227 @@ def api_intake(body: IntakeBody, authorization: str | None = Header(default=None
             tons_in=body.tons_in,
             as_shadow=body.as_shadow,
             actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+# ---------- slot token · f13 仓格占用牌 / 倒垛协同 ----------
+class SlotBody(BaseModel):
+    slot_code: str
+    yard_slot: str = ""
+    slot_name: str = ""
+    yard_zone: str = "夜班垛场"
+    cap_tons: float = 0
+    note: str = ""
+
+
+class ClaimTokenBody(BaseModel):
+    request_code: str
+    slot_id: int | None = None
+    slot_code: str | None = None
+    slot: str | None = None
+    stack_id: int | None = None
+    stack_code: str | None = None
+    note: str = ""
+
+
+class RelocateBody(BaseModel):
+    relocate_code: str
+    stack_id: int | None = None
+    stack_code: str | None = None
+    slot_id: int | None = None
+    slot_code: str | None = None
+    slot: str | None = None
+    token_code: str = ""
+    note: str = ""
+
+
+@app.get("/api/slots")
+def api_slots(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return slot_flow.list_slots(db())
+
+
+@app.get("/api/yard-slots")
+def api_yard_slots(authorization: str | None = Header(default=None)):
+    """仓格列表别名（占用页契约兼容）。"""
+    actor_from(authorization)
+    return slot_flow.list_slots(db())
+
+
+@app.get("/api/occupancy")
+def api_occupancy(authorization: str | None = Header(default=None)):
+    """仓格占用看板：仓格投影 + 正式戳 + 争用痕 + 近期倒垛。"""
+    actor_from(authorization)
+    return slot_flow.slot_board(db())
+
+
+@app.post("/api/slots")
+def api_create_slot(body: SlotBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return slot_flow.create_slot(
+            db(),
+            slot_code=body.slot_code,
+            yard_slot=body.yard_slot,
+            slot_name=body.slot_name,
+            yard_zone=body.yard_zone,
+            cap_tons=body.cap_tons,
+            note=body.note,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/slot-tokens")
+def api_slot_tokens(
+    authorization: str | None = Header(default=None),
+    slot_id: int | None = None,
+    active: bool = False,
+):
+    actor_from(authorization)
+    return slot_flow.list_tokens(db(), slot_id=slot_id, active_only=active)
+
+
+@app.post("/api/slot-tokens")
+def api_claim_slot_token(body: ClaimTokenBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return slot_flow.claim_slot_token(
+            db(),
+            request_code=body.request_code,
+            actor=user["login_name"],
+            slot_id=body.slot_id,
+            slot_code=body.slot_code,
+            slot=body.slot,
+            stack_id=body.stack_id,
+            stack_code=body.stack_code or "",
+            note=body.note,
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/slots/{slot_ref}/claim")
+def api_claim_slot_by_ref(
+    slot_ref: str,
+    body: ClaimTokenBody,
+    authorization: str | None = Header(default=None),
+):
+    user = actor_from(authorization, write=True)
+    try:
+        return slot_flow.claim_slot_token(
+            db(),
+            request_code=body.request_code,
+            actor=user["login_name"],
+            slot_id=body.slot_id,
+            slot_code=body.slot_code or slot_ref,
+            slot=body.slot or slot_ref,
+            stack_id=body.stack_id,
+            stack_code=body.stack_code or "",
+            note=body.note,
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/slots/{slot_ref}/occupy")
+def api_occupy_slot_by_ref(
+    slot_ref: str,
+    body: ClaimTokenBody,
+    authorization: str | None = Header(default=None),
+):
+    """抢占别名：/api/slots/{ref}/occupy 等价于 /claim。"""
+    return api_claim_slot_by_ref(slot_ref, body, authorization)
+
+
+@app.post("/api/occupancy/claim")
+def api_occupancy_claim(body: ClaimTokenBody, authorization: str | None = Header(default=None)):
+    """占用裁决别名：/api/occupancy/claim。"""
+    return api_claim_slot_token(body, authorization)
+
+
+@app.get("/api/slot-board")
+def api_slot_board(authorization: str | None = Header(default=None)):
+    """仓格占用看板别名。"""
+    actor_from(authorization)
+    return slot_flow.slot_board(db())
+
+
+@app.post("/api/slot-tokens/{token_code}/release")
+def api_release_slot_token(token_code: str, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return slot_flow.release_token(db(), token_code, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/slots/{slot_ref}/release")
+def api_release_slot(slot_ref: str, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return slot_flow.release_slot(db(), slot_ref, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/relocations")
+def api_relocations(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return relocate_flow.list_relocations(db())
+
+
+@app.get("/api/stack-relocations")
+def api_stack_relocations(authorization: str | None = Header(default=None)):
+    """倒垛记录别名。"""
+    actor_from(authorization)
+    return relocate_flow.list_relocations(db())
+
+
+@app.post("/api/slot-token")
+def api_claim_slot_token_singular(
+    body: ClaimTokenBody, authorization: str | None = Header(default=None)
+):
+    """占用牌发放单数路径别名：/api/slot-token。"""
+    return api_claim_slot_token(body, authorization)
+
+
+@app.get("/api/slot-token")
+def api_slot_tokens_singular(authorization: str | None = Header(default=None)):
+    """占用牌台账单数路径别名：/api/slot-token。"""
+    return api_slot_tokens(authorization)
+
+
+@app.post("/api/relocate")
+def api_relocate_alias(body: RelocateBody, authorization: str | None = Header(default=None)):
+    """倒垛提交别名：/api/relocate。"""
+    return api_relocate(body, authorization)
+
+
+@app.post("/api/stack-relocations")
+def api_stack_relocate_alias(body: RelocateBody, authorization: str | None = Header(default=None)):
+    """倒垛提交别名：/api/stack-relocations。"""
+    return api_relocate(body, authorization)
+
+
+@app.post("/api/relocations")
+def api_relocate(body: RelocateBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return relocate_flow.create_relocation(
+            db(),
+            relocate_code=body.relocate_code,
+            actor=user["login_name"],
+            stack_id=body.stack_id,
+            stack_code=body.stack_code or "",
+            slot_id=body.slot_id,
+            slot_code=body.slot_code,
+            slot=body.slot,
+            token_code=body.token_code or "",
+            note=body.note,
         )
     except Exception as e:
         raise map_err(e) from e

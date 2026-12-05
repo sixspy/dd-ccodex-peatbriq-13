@@ -11,6 +11,12 @@
       "pass_hash": "8b1b129093607118716cd9d0ce289b04034a018f531dce1551a86201b8b79da0",
       "display": "巡察",
       "role_code": "viewer"
+    },
+    {
+      "login_name": "night",
+      "pass_hash": "2a294d3d119b9f18779afbdc7389b7da27db7e69846ea1f9d1b07a28f557c78a",
+      "display": "夜班仓管",
+      "role_code": "keeper"
     }
   ],
   "pits": [

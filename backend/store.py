@@ -23,6 +23,8 @@ def open_db(path: Path | None = None) -> sqlite3.Connection:
     c = sqlite3.connect(str(p), check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
+    # 并发抢牌时让写锁等待而不是立刻 SQLITE_BUSY，裁决由唯一索引兜底。
+    c.execute("PRAGMA busy_timeout = 8000")
     return c
 
 
@@ -176,6 +178,60 @@ CREATE TABLE IF NOT EXISTS ship_dispatches (
   created_at TEXT NOT NULL,
   operator TEXT DEFAULT ''
 );
+
+-- f13 仓管夜班：仓格（垛场网格位）。占用牌只对同一仓格裁决一枚正式戳。
+CREATE TABLE IF NOT EXISTS yard_slots (
+  id INTEGER PRIMARY KEY,
+  slot_code TEXT NOT NULL UNIQUE,
+  yard_slot TEXT NOT NULL DEFAULT '',
+  slot_name TEXT NOT NULL DEFAULT '',
+  yard_zone TEXT NOT NULL DEFAULT '夜班垛场',
+  cap_tons REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '空闲',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 仓格占用牌：正式占用戳台账。status='正式' 的行每格至多一条，
+-- 由部分唯一索引在数据库层禁止双枚正式戳（甲裁决：占用写入与占有锁共提交）。
+CREATE TABLE IF NOT EXISTS slot_tokens (
+  id INTEGER PRIMARY KEY,
+  token_code TEXT NOT NULL UNIQUE,
+  slot_id INTEGER NOT NULL REFERENCES yard_slots(id),
+  slot_code TEXT NOT NULL,
+  request_code TEXT NOT NULL,
+  stack_id INTEGER REFERENCES stack_pallets(id),
+  stack_code TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT '正式',
+  stamped_at TEXT NOT NULL,
+  released_at TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  UNIQUE(slot_id, request_code)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_slot_token_active
+  ON slot_tokens(slot_id) WHERE status = '正式';
+
+CREATE INDEX IF NOT EXISTS ix_slot_tokens_slot ON slot_tokens(slot_id);
+
+-- 倒垛协同单：凭有效仓格占用牌把垛从原场位挪到目标仓格。
+CREATE TABLE IF NOT EXISTS stack_relocations (
+  id INTEGER PRIMARY KEY,
+  relocate_code TEXT NOT NULL UNIQUE,
+  stack_id INTEGER NOT NULL REFERENCES stack_pallets(id),
+  stack_code TEXT NOT NULL,
+  from_slot_code TEXT NOT NULL DEFAULT '',
+  to_slot_id INTEGER NOT NULL REFERENCES yard_slots(id),
+  to_slot_code TEXT NOT NULL,
+  token_code TEXT NOT NULL,
+  tons_moved REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '正式',
+  actor TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_relocations_slot ON stack_relocations(to_slot_id);
 
 CREATE TABLE IF NOT EXISTS mutex_holders (
   lock_name TEXT PRIMARY KEY,

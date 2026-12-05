@@ -23,6 +23,18 @@ YARD_STACKS: tuple[str, ...] = (
     "四号封存",
 )
 
+# f13 仓格参照册：slot_code 为仓格编号，yard_slot 与 stack_pallets.yard_slot 同词表。
+YARD_SLOT_REGISTRY: tuple[dict, ...] = (
+    {"slot_code": "CG-Y1", "yard_slot": "一号硬垛", "slot_name": "甲位硬格", "yard_zone": "一号垛场", "cap_tons": 1200},
+    {"slot_code": "CG-Y2", "yard_slot": "二号棚垛", "slot_name": "乙位棚格", "yard_zone": "二号棚场", "cap_tons": 800},
+    {"slot_code": "CG-Y3", "yard_slot": "三号待发", "slot_name": "丙位待发格", "yard_zone": "三号发运场", "cap_tons": 600},
+    {"slot_code": "CG-Y4", "yard_slot": "四号封存", "slot_name": "丁位封格", "yard_zone": "四号封存场", "cap_tons": 400},
+)
+
+
+def yard_slot_registry() -> list[dict]:
+    return [dict(s) for s in YARD_SLOT_REGISTRY]
+
 MACHINE_IDS: tuple[str, ...] = (
     "BRK-01",
     "BRK-02",

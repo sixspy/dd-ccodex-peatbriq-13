@@ -247,3 +247,93 @@ button:disabled {
 .chain span:last-child::after {
   content: "";
 }
+
+/* f13 仓格占用页 */
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.8rem;
+  margin-top: 0.8rem;
+}
+
+.slot-cell {
+  border: 2px solid #d8cbb8;
+  border-radius: 10px;
+  padding: 0.7rem 0.8rem;
+  background: #fff;
+}
+
+.slot-cell.free {
+  border-color: var(--moss-light);
+  background: linear-gradient(160deg, #f6faf1, #fff);
+}
+
+.slot-cell.occupied {
+  border-color: var(--warn);
+  background: linear-gradient(160deg, #fdf1ea, #fff);
+}
+
+.slot-code {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--peat-dark);
+}
+
+.slot-place {
+  font-size: 0.82rem;
+  color: var(--peat-brown);
+  margin: 0.15rem 0;
+}
+
+.slot-cap {
+  font-size: 0.78rem;
+  color: #6a5c52;
+}
+
+.slot-state {
+  margin: 0.4rem 0;
+}
+
+.slot-token {
+  font-size: 0.76rem;
+  color: #4a3a2e;
+  word-break: break-all;
+}
+
+.race-result {
+  margin-top: 0.8rem;
+}
+
+.race-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0.7rem;
+}
+
+.race-item {
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #d8cbb8;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+}
+
+.race-item.win {
+  border-color: var(--ok);
+  background: #f2f8f4;
+}
+
+.race-item.lose {
+  border-color: var(--warn);
+  background: #fdf3ee;
+}
+
+code {
+  background: #efe7da;
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  font-size: 0.85em;
+}

@@ -28,6 +28,17 @@ def ensure_demo_staff(conn) -> None:
     conn.commit()
 
 
+def ensure_night_keeper(conn) -> None:
+    """f13 仓管夜班工班账号：与 briquer 并列的可写角色，供双请求竞格区分占有方。"""
+    if store.fetchone(conn, "SELECT id FROM staff_accounts WHERE login_name=?", ("night",)):
+        return
+    conn.execute(
+        "INSERT INTO staff_accounts(login_name, pass_hash, display, role_code) VALUES (?,?,?,?)",
+        ("night", hash_pass("night-demo"), "夜班仓管", "keeper"),
+    )
+    conn.commit()
+
+
 def login(conn, login_name: str, password: str) -> dict[str, Any]:
     ensure_demo_staff(conn)
     row = store.fetchone(
